@@ -12,6 +12,12 @@ import media
 
 
 EDITORIAL_VERSION = 3
+
+
+class NoEditorialTheme(ValueError):
+    pass
+
+
 MIN_CLIP, MAX_CLIP = 120, 300
 WINDOW_SECONDS, WINDOW_STEP = 540, 240
 BRIEF = """你是面向 X 的原创观点编辑。先读完所有输入字幕或各章节提要，再确定整篇真正讨论的主线。
@@ -133,7 +139,7 @@ def editorial_brief(rows, count, gateway, progress, checkpoint, persist, source_
         return checkpoint["brief"]
     transcript = for_model(rows)
     if not discussion and all(OPENING.search(row[3]) for row in transcript):
-        raise ValueError("这段素材只有开场或现场指令，没有可独立成文的实质观点。请使用完整内容。")
+        raise NoEditorialTheme("字幕只有开场或现场指令，没有找到可独立成片的观点。")
     data = {"idea_limit":min(24,count+8),"target_count":count,"source_title":source_title[:500],"subtitles":transcript}
     if sum(len(row[3].encode("utf8"))+35 for row in transcript)>125000:
         chapters = checkpoint.setdefault("chapters", [])
@@ -183,7 +189,7 @@ def editorial_brief(rows, count, gateway, progress, checkpoint, persist, source_
                     idea["cues"]=sorted(set(cues).union(*(topic["cues"] for topic in topics)))
             approved.append(idea)
     if not approved and not theme.strip() and not discussion:
-        raise ValueError("这段素材没有可独立成文的实质观点。请使用完整内容。")
+        raise NoEditorialTheme("字幕分析已完成，但模型未提炼出可独立成片的观点。")
     checkpoint["brief"] = [theme[:250], approved]
     if discussion:
         reply=result.get("reply")

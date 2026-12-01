@@ -1,5 +1,6 @@
 {
-  "file": "Xread-Web-2.3-Windows-x64.zip",
-  "size": 723216068,
-  "sha256": "ac06cdfa5e5d0fd031d31347cf910362750a0c181501f6e71b6fcebdb14d8379"
+  "file": "Xread-Web-2.4.1-Windows-x64.zip",
+  "core": "Xread-Web-2.4.1-Core.zip",
+  "size": 1409197314,
+  "sha256": "b606d11f8dfab4fbee2e52314186057f149fae36273626cc71f558bbc27f4b77"
 }

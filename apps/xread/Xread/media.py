@@ -156,33 +156,36 @@ def parse_captions(document, lang=""):
     return rows
 
 
-def _rank_language(language):
+def _rank_language(language, source_language="en"):
     lang = language.lower().replace("_", "-")
     if lang in {"zh", "zh-cn", "zh-hans", "zh-hans-cn", "zho", "chi", "cmn"}:
         return 0
     if lang.startswith("zh"):
         return 1
-    if lang.startswith("en"):
+    if (source_language == "vi" and (lang.split("-", 1)[0] in {"vi", "vie"})
+            or source_language == "en" and lang.startswith("en")):
         return 2
-    if lang in {"", "und"}:
+    if source_language == "en" and lang in {"", "und"}:
         return 3
     return 4
 
 
-def inspect_local(path):
+def inspect_local(path, *, source_language="en"):
     path = Path(path).resolve()
     streams = [stream for stream in probe(path)["streams"] if stream.get("codec_type") == "subtitle"
                and stream.get("codec_name") in {"mov_text", "subrip", "webvtt", "ass", "ssa", "text"}]
     return _select_captions(streams, lambda s: s.get("tags", {}).get("language", ""),
                             lambda s: parse_captions(_tool("ffmpeg", [
                                 "-i", path, "-map", f"0:{s['index']}", "-f", "webvtt", "pipe:1"
-                            ])))
+                            ])), source_language=source_language)
 
 
-def _select_captions(tracks, language, load):
+def _select_captions(tracks, language, load, *, source_language="en"):
     selected = []
-    for track in sorted(tracks, key=lambda x: _rank_language(language(x))):
-        if _rank_language(language(track)) >= 4:
+    def rank(track):
+        return _rank_language(language(track), source_language)
+    for track in sorted(tracks, key=rank):
+        if rank(track) >= 4:
             continue
         try:
             rows = load(track)
@@ -193,11 +196,11 @@ def _select_captions(tracks, language, load):
         if not selected:
             selected = rows
         elif any(row["zh"] for row in selected):
-            # Supplement Chinese with English only when the cues really align.
-            english = {(round(r["start"], 2), round(r["end"], 2)): r["en"] for r in rows if r["en"]}
+            # Supplement Chinese with the source track only when the cues align.
+            original = {(round(r["start"], 2), round(r["end"], 2)): r["en"] for r in rows if r["en"]}
             for row in selected:
                 if not row["en"]:
-                    row["en"] = english.get((round(row["start"], 2), round(row["end"], 2)), "")
+                    row["en"] = original.get((round(row["start"], 2), round(row["end"], 2)), "")
         if all(row["en"] and row["zh"] for row in selected):
             break
     return selected
@@ -207,7 +210,7 @@ def _attributes(line):
     return {name: value.strip('"') for name, value in re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,\s]+)', line)}
 
 
-def _hls_rows(master_url):
+def _hls_rows(master_url, *, source_language="en"):
     playlist = _text(master_url)
     tracks = [_attributes(line) for line in playlist.splitlines() if line.startswith("#EXT-X-MEDIA:")]
     tracks = [track for track in tracks if track.get("TYPE") == "SUBTITLES" and track.get("URI")]
@@ -243,10 +246,11 @@ def _hls_rows(master_url):
                         rows.append(row)
                         seen.add(key)
         return sorted(rows, key=lambda row: row["start"])
-    return _select_captions(tracks, lambda t: t.get("LANGUAGE", ""), load_track)
+    return _select_captions(tracks, lambda t: t.get("LANGUAGE", ""), load_track,
+                            source_language=source_language)
 
 
-def download_x(url, folder, progress, on_fraction=None):
+def download_x(url, folder, progress, on_fraction=None, *, source_language="en"):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     u = urlsplit(url.strip())
@@ -286,12 +290,12 @@ def download_x(url, folder, progress, on_fraction=None):
         if "mpegurl" in variant.get("content_type", "").lower():
             progress("正在查找视频字幕…")
             try:
-                rows = _hls_rows(variant["url"])
+                rows = _hls_rows(variant["url"], source_language=source_language)
             except (ValueError, OSError, http.client.HTTPException):
                 progress("播放清单字幕暂时不可用，正在检查视频文件…")
             if rows:
                 break
-    return src, rows or inspect_local(src), (info.get("text") or "X 视频").split("https://t.co/")[0].strip()[:160]
+    return src, rows or inspect_local(src, source_language=source_language), (info.get("text") or "X 视频").split("https://t.co/")[0].strip()[:160]
 
 
 def _convert(destination, args, cwd=None):
@@ -385,7 +389,7 @@ def write_subtitles(rows, folder):
                 tmp.unlink(missing_ok=True)
 
 
-def export_video(source, rows, folder, progress, burn=False):
+def export_video(source, rows, folder, progress, burn=False, *, source_language="en"):
     folder = Path(folder).resolve()
     source = Path(source).resolve()
     if not rows or not any(row.get("zh") for row in rows):
@@ -402,10 +406,11 @@ def export_video(source, rows, folder, progress, burn=False):
                                  "subtitles=zh.srt:force_style='FontName=Microsoft YaHei,FontSize=18,Outline=1.3,MarginV=15'",
                                  "-c:v", "libx264", "-crf", "21", "-preset", "veryfast", "-c:a", "copy",
                                  "-movflags", "+faststart"], cwd=folder)
-    progress("正在封装中文字幕与中英双语字幕…")
+    bilingual = "中越双语" if source_language == "vi" else "中英双语"
+    progress(f"正在封装中文字幕与{bilingual}字幕…")
     return _convert(target, ["-i", src, "-i", folder / "zh.srt", "-i", folder / "bilingual.srt",
                              "-map", "0:V:0", "-map", "0:a:0?", "-map", "1:s:0", "-map", "2:s:0",
                              "-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text",
                              "-metadata:s:s:0", "language=zho", "-metadata:s:s:0", "handler_name=简体中文",
-                             "-metadata:s:s:1", "language=zho", "-metadata:s:s:1", "handler_name=中英双语",
+                             "-metadata:s:s:1", "language=zho", "-metadata:s:s:1", f"handler_name={bilingual}",
                              "-disposition:s:0", "default", "-disposition:s:1", "0", "-movflags", "+faststart"])

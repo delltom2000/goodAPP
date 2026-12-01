@@ -14,7 +14,7 @@ const styleNames = {natural:"自然交谈",speech:"演讲",sweet:"甜美讲述"}
 const samplePlayer = $("voice-preview");
 let sampleOwner = null, sampleAttempt = 0;
 let jobs = [], currentId = null, rows = [], cueButtons = [], activeCue = -1;
-let readyId = null, selectionVersion = 0, mode = "link", importing = false, saving = false;
+let readyId = null, readyRevision = null, selectionVersion = 0, mode = "link", importing = false, saving = false;
 let language = readPref("xread-language") === "bilingual" ? "bilingual" : "zh";
 let transcriptDual=readPref("xread-transcript-dual")==="true";
 let showOverlay = true;
@@ -180,6 +180,7 @@ for(const scope of ["import","job"]) {
 fillVoices("import",savedVoice());
 fillVoices("job",savedVoice());
 function jobNow() { return jobs.find(j=>j.id === currentId); }
+function bilingualName() { return jobNow()?.sourceLanguage==="vi"?"中越双语":"中英双语"; }
 function asset(name,id=currentId) { return "/media/"+encodeURIComponent(id)+"/"+name; }
 function jobPath(id=currentId) { return "/api/jobs/"+encodeURIComponent(id); }
 async function api(url,body) {
@@ -212,12 +213,13 @@ $("source-file").onchange = ()=>{
 function updateFileLabel() {
   $("choose-file").textContent=pendingFiles.length>1?"已选择 "+pendingFiles.length+" 个视频":pendingFiles[0]?.name || "选择本地视频，可多选…";
 }
-function sendFile(file,sound,captionMode,onProgress) {
+function sendFile(file,sound,captionMode,sourceLanguage,onProgress) {
   return new Promise((resolve,reject)=>{
     const xhr = new XMLHttpRequest();
     xhr.open("POST","/api/upload");
     xhr.setRequestHeader("X-Xread","1");
     xhr.setRequestHeader("X-Filename",encodeURIComponent(file.name));
+    xhr.setRequestHeader("X-Source-Language",sourceLanguage);
     if(sound) {
       xhr.setRequestHeader("X-Audio-Mode",sound.audioMode);
       if(sound.audioMode!=="original"){
@@ -246,11 +248,12 @@ $("import-form").onsubmit = async e=>{
   if(importing || !outputMode("import")) return;
   const local=mode==="file", sound=soundSettings("import");
   const captionMode=$("import-captions").value;
+  const sourceLanguage=$("import-language").value;
   const items=local?[...pendingFiles]:$("source-url").value.trim().split(/\s+/u).filter(Boolean);
   if(!items.length) { if(local) $("source-file").click(); else $("source-url").focus(); return; }
   importing = true;
   if(sampleOwner==="import") stopAudition();
-  const controls=["submit-import","tab-link","tab-file","choose-file","source-url","import-out-original","import-out-dubbed","import-voice","import-style","import-quality","import-captions"];
+  const controls=["submit-import","tab-link","tab-file","choose-file","source-url","import-out-original","import-out-dubbed","import-voice","import-style","import-quality","import-captions","import-language"];
   for(const id of controls) $(id).disabled=true;
   updateAudition("import");
   const list=$("batch-result"), failed=[];
@@ -263,7 +266,8 @@ $("import-form").onsubmit = async e=>{
       entry.append(state,el("span",name)); list.append(entry);
       setNote($("import-note"),"正在导入 "+(i+1)+" / "+items.length);
       try {
-        const job=local?await sendFile(item,sound,captionMode,text=>state.textContent=text):await api("/api/jobs",{url:item,...sound,captionMode});
+        const job=local?await sendFile(item,sound,captionMode,sourceLanguage,text=>state.textContent=text):
+          await api("/api/jobs",{url:item,...sound,captionMode,sourceLanguage});
         addJob(job); firstJob ||= job; state.textContent="已加入";
       } catch(err) {
         failed.push(item); state.textContent="未加入"; entry.classList.add("error-note");
@@ -369,19 +373,21 @@ async function displayJob() {
     if(p.pct!==null){$("status-progress").value=p.pct; $("status-progress").hidden=false;}
     return;
   }
-  if(readyId===job.id) { syncDub(job); showHighlightsFor(rows.length?job:null); return; }
+  syncScreenExtraction(job);
+  if(readyId===job.id && readyRevision===job.captionRevision) { syncDub(job); showHighlightsFor(rows.length?job:null); return; }
   const version=selectionVersion;
   showStatus("正在打开视频","载入字幕和预览…",true);
   const loaded=await api(jobPath()+"/cues");
   if(version!==selectionVersion) return;
   if(!Array.isArray(loaded)) throw new Error("字幕文稿格式不正确。");
-  rows=loaded; readyId=job.id;
+  rows=loaded; readyId=job.id; readyRevision=job.captionRevision;
+  $("transcript-language").value=job.sourceLanguage || "en";
   $("status-card").hidden=true; $("workspace").hidden=false; showHighlightsFor(rows.length?job:null);
   $("work").setAttribute("aria-busy","false");
   $("source-label").textContent=sourceNames[job.source] || "视频";
   $("video-title").textContent=job.title || "视频";
   const baked=knownCaptions(job) || job.burnedCaptions===true;
-  $("video-meta").textContent=[job.duration?time(job.duration):"",rows.length+" 条字幕",baked?"原画已含中文字幕":""].filter(Boolean).join("  ·  ");
+  $("video-meta").textContent=[job.duration?time(job.duration):"",job.sourceLanguage==="vi"?"越南语":"",rows.length+" 条字幕",baked?"原画已含中文字幕":""].filter(Boolean).join("  ·  ");
   if(job.id==="demo") player.setAttribute("poster","/static/poster.jpg"); else player.removeAttribute("poster");
   const hasFilmSettings=job.dub?.status && job.dub.status!=="none";
   fillVoices("job",hasFilmSettings && job.dub.audioMode!=="original"?job.dub.voice:savedVoice());
@@ -394,6 +400,36 @@ async function displayJob() {
   renderCues(); syncDub(job,true); highlightCue();
   $("edit").disabled=rows.length===0;
 }
+function syncScreenExtraction(job) {
+  const state=job.screenExtraction || {};
+  const busy=["queued","working"].includes(state.status);
+  $("extract-screen").disabled=busy;
+  $("extract-screen").textContent=busy && state.kind!=="speech"?"提取中…":"提取画面字幕";
+  $("transcript-language").disabled=busy;
+  $("recognize-speech").disabled=busy;
+  $("recognize-speech").textContent=busy && state.kind==="speech"?"识别中…":"语音重识别";
+  const source={screen:"画面 OCR",track:"视频字幕轨",speech:"语音识别"}[job.captionSource];
+  const hint=state.message || (source ? source+" · 点击字幕定位" : "点击字幕定位画面");
+  if($("transcript-hint").textContent!==hint) $("transcript-hint").textContent=hint;
+}
+async function rebuildTranscript(kind) {
+  const job=jobNow();
+  if(!job || job.status!=="ready") return;
+  const speech=kind==="speech";
+  const data=speech?{sourceLanguage:$("transcript-language").value}:{};
+  for(const id of ["extract-screen","recognize-speech","transcript-language"]) $(id).disabled=true;
+  try {
+    await api(jobPath(job.id)+"/"+kind+"-captions",data);
+    await loadJobs();
+  } catch(error) {
+    if(jobNow()?.id===job.id) {
+      syncScreenExtraction(jobNow());
+      $("transcript-hint").textContent=error.message;
+    }
+  }
+}
+$("extract-screen").onclick=()=>rebuildTranscript("screen");
+$("recognize-speech").onclick=()=>rebuildTranscript("speech");
 function knownCaptions(job=jobNow()) { return job?.id==="demo" || job?.detectedCaptions===true || (job?.detectedCaptions===undefined && job?.burnedCaptions===true); }
 function awaitingDetection(job=jobNow()) { return job?.captionsChecked===false && !knownCaptions(job); }
 function protectPicture(job=jobNow()) {
@@ -489,7 +525,7 @@ function attachTracks() {
   player.querySelectorAll("track").forEach(t=>{ t.track.mode="disabled"; t.remove(); });
   if(!showOverlay || previewMode!=="source" || protectPicture() || awaitingDetection()){ applyTracks(); return; }
   const t=el("track");
-  t.kind="subtitles"; t.srclang="zh-CN"; t.label=language==="zh"?"简体中文":"中英双语"; t.dataset.mode=language;
+  t.kind="subtitles"; t.srclang="zh-CN"; t.label=language==="zh"?"简体中文":bilingualName(); t.dataset.mode=language;
   t.default=true; t.src=asset(language+".vtt")+"?v="+trackVersion;
   player.append(t);
   applyTracks();
@@ -505,6 +541,7 @@ player.addEventListener("error",()=>{
 });
 function applyLanguage() {
   const dual=language==="bilingual";
+  $("lang-bi").textContent=bilingualName();
   for(const [id,on] of [["lang-original",!showOverlay],["lang-zh",showOverlay && !dual],["lang-bi",showOverlay && dual]]) {
     $(id).classList.toggle("active",on); $(id).setAttribute("aria-pressed",String(on));
   }
@@ -530,7 +567,28 @@ function renderCues() {
   });
   if(!rows.length) frag.append(el("p","这段视频没有可显示的字幕。","dialog-sub"));
   $("cues").replaceChildren(frag); $("cue-count").textContent=rows.length+" 条字幕";
+  $("download-transcript").disabled=!rows.length;
 }
+$("download-transcript").onclick=()=>{
+  const job=jobNow();
+  if(!job || readyId!==job.id || !rows.length) return;
+  const sections=rows.map(({zh,en})=>{
+    const primary=(zh || en || "").trim();
+    const original=(en || "").trim();
+    return transcriptDual && original && original!==primary ? primary+"\r\n"+original : primary;
+  }).filter(Boolean);
+  if(!sections.length) return;
+  const title=(job.title || "视频").replace(/[<>:"/\\|?*\x00-\x1f]/g,"_").trim().slice(0,90) || "视频";
+  const url=URL.createObjectURL(new Blob(["\uFEFF",sections.join(transcriptDual?"\r\n\r\n":"\r\n"),"\r\n"],
+                                        {type:"text/plain;charset=utf-8"}));
+  const link=el("a");
+  link.href=url;
+  link.download="Xread-"+title+"-字幕.txt";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
 $("cues").onclick=e=>{
   const b=e.target.closest("button.cue"); if(!b) return;
   const row=rows[Number(b.dataset.index)]; if(!row) return;
@@ -618,11 +676,11 @@ $("export-button").onclick=()=>{
   const mp4=$("export-mp4"), omitAdditional=baked || awaitingDetection();
   $("export-burn").hidden=omitAdditional; mp4.hidden=omitAdditional && !confirmedKeep;
   mp4.querySelector("b").textContent=confirmedKeep?"原声字幕视频 MP4":"字幕视频 MP4";
-  mp4.querySelector("small").textContent=confirmedKeep?"保留原声，仅显示画面中已有的字幕":"播放时可切换中文和中英双语字幕";
+  mp4.querySelector("small").textContent=confirmedKeep?"保留原声，仅显示画面中已有的字幕":"播放时可切换中文和"+bilingualName()+"字幕";
   original.querySelector("small").textContent="保存导入时的原始视频文件";
   original.parentElement.append(original);
   updateFilmExports(jobNow()?.dub);
-  $("srt-name").textContent=dual?"中英双语 SRT":"中文字幕 SRT";
+  $("srt-name").textContent=dual?bilingualName()+" SRT":"中文字幕 SRT";
   setNote($("download-status")); $("exports").showModal();
 };
 for(const link of document.querySelectorAll(".export-list a")) link.onclick=()=>setNote($("download-status"),"文件准备好后将由浏览器下载。");
@@ -645,7 +703,7 @@ window.addEventListener("hashchange",()=>{
 });
 async function poll() {
   try {
-    await loadJobs(); pollDelay=jobs.some(job=>phase(job).active)?1250:4800;
+    await loadJobs(); pollDelay=jobs.some(job=>phase(job).active || ["queued","working"].includes(job.screenExtraction?.status))?1250:4800;
     if($("work-note").dataset.connection==="failed"){setNote($("work-note"));delete $("work-note").dataset.connection;}
   } catch(err) {
     $("work-note").dataset.connection="failed";

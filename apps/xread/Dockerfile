@@ -11,7 +11,7 @@ RUN curl --fail --location --retry 3 \
     && /build/bin/whisper-cli --help
 
 FROM python:3.12-slim-bookworm AS assets
-COPY space/install_assets.py space/upgrade_archive.py space/release.json space/delta.json /tmp/
+COPY space/install_assets.py space/upgrade_archive.py space/model_assets.py space/release.json space/delta.json /tmp/
 COPY releases/ /tmp/releases/
 RUN python /tmp/install_assets.py /tmp/releases /assets
 

@@ -1,6 +1,14 @@
 "use strict";
 
 const highlightPanel = $("highlight-step");
+const modelLabels = {
+  auto:"百炼 · 自动切换",
+  "gpt-4.1-mini":"OpenAI · GPT-4.1 mini",
+  "gpt-6.2-sol":"OpenAI · GPT-6.2 Sol",
+  "gpt-6.2-astra":"OpenAI · GPT-6.2 Astra",
+  "gemini-3.8-flash":"Google · Gemini 3.8 Flash",
+  "gemini-3.5-flash":"Google · Gemini 3.5 Flash"
+};
 const workTabs = [$("translation-tab"), $("highlights-tab")];
 let highlightJob = null;
 let highlightTimer = null;
@@ -11,6 +19,7 @@ let highlightSourcesKey = "";
 let highlightFilmKey = "";
 let highlightState = {};
 let highlightSubmitting = false;
+let highlightHasBailianKey = false;
 let clipPlan = {};
 let clipPlanSending = false;
 let clipPlanError = "";
@@ -65,6 +74,7 @@ function syncHighlightControls() {
     input.disabled=active || busy || highlightSubmitting;
   }
   $("highlight-cloud").disabled=active || highlightSubmitting;
+  $("highlight-key-label").hidden=highlightHasBailianKey || /^(gpt|gemini)-/.test($("highlight-model").value);
   const button=$("highlight-submit");
   const blocked=active || busy || highlightSubmitting || !menu.value;
   button.hidden=discussion;
@@ -79,7 +89,8 @@ function syncHighlightControls() {
   $("clip-plan-message").disabled=active;
   const planNote=clipPlanError || ((clipPlan.status==="ready" && !clipPlanMatches())?"片数或剪辑方式已调整，请更新方案。":
     clipPlan.message || "每片 2–5 分钟。确认方案后才剪辑。");
-  if($("clip-plan-note").textContent!==planNote) setNote($("clip-plan-note"),planNote,Boolean(clipPlanError) || clipPlan.status==="error");
+  const planStatus=clipPlan.actualModel ? planNote + " · Agent 模型 " + clipPlan.actualModel : planNote;
+  if($("clip-plan-note").textContent!==planStatus) setNote($("clip-plan-note"),planStatus,Boolean(clipPlanError) || clipPlan.status==="error");
   $("highlight-cloud-copy").hidden=!state.cloudSavedAt;
   const cloudNote={pending:"正在备份，完成后可复制跨设备恢复链接。",saved:"云端断点已保存。",
     error:"云端备份暂未同步，服务器上的断点已保留。"}[state.cloudStatus];
@@ -282,11 +293,11 @@ async function refreshHighlights(initial=false) {
     const {state,plan={},requiresLogin,hasKey,models,sources=[{id:"source",label:"原始视频",ready:true}]}=data;
     $("highlight-login").hidden=!requiresLogin;
     $("highlight-form").hidden=Boolean(requiresLogin);
-    $("highlight-key-label").hidden=Boolean(requiresLogin || hasKey);
+    highlightHasBailianKey=Boolean(requiresLogin || hasKey);
     $("highlight-cloud-label").hidden=!data.cloudAvailable;
     if(initial) $("highlight-cloud").checked=Boolean(state.cloudToken);
     const menu=$("highlight-model");
-    if(!menu.options.length) menu.replaceChildren(...models.map(model=>new Option(model==="auto"?"自动选择（失败自动换模型）":model,model)));
+    if(!menu.options.length) menu.replaceChildren(...models.map(model=>new Option(modelLabels[model] || model,model)));
     if(initial && state.status!=="error" && models.includes(state.model)) menu.value=state.model;
     if(initial && state.count) $("highlight-count").value=state.count;
     if(initial && state.mode) $("highlight-mode").value=state.mode;
@@ -312,11 +323,18 @@ async function refreshHighlights(initial=false) {
     const showProgress=active || state.canResume && state.progress>0;
     $("highlight-progress").hidden=!showProgress;
     if(showProgress) $("highlight-progress").value=state.progress;
-    const note=showProgress?[state.message,state.progress+"%"].filter(Boolean).join(" · "):state.message;
+    const historicalEditorial=state.status==="error" && state.message?.includes("没有可独立成文的实质观点");
+    const resultLabel=state.status==="error" ? ({
+      editorial:"选题结果",refusal:"模型内容拒绝",provider:"调用失败"
+    }[state.resultKind] || (historicalEditorial?"选题结果":"任务未完成")) : "";
+    const outcome=historicalEditorial ? "未提炼出可独立成片的观点。" : state.message;
+    const message=resultLabel ? resultLabel+" · "+outcome : outcome;
+    const note=showProgress?[message,state.progress+"%"].filter(Boolean).join(" · "):message;
     if($("highlight-message").textContent!==(note || "")) {
       setNote($("highlight-message"),note,state.status==="error");
     }
-    const route=state.modelNotice || (state.actualModel?"实际模型 · "+state.actualModel:"");
+    const route=[state.actualModel?"切片模型 · "+state.actualModel:"",
+      state.modelNotice?"切换记录 · "+state.modelNotice:""].filter(Boolean).join("\n");
     if($("highlight-model-note").textContent!==route) setNote($("highlight-model-note"),route);
     const selectedSource=state.status!=="stale" && state.ticket && sources.find(source=>source.id===(state.videoSource || "source"));
     const sourceNote=selectedSource?"本批切片来源 · "+selectedSource.label:"";

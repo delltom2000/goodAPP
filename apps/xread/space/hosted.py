@@ -67,7 +67,8 @@ def pending(library):
         job = server.read(path)
         if (job["status"] in {"working", "queued"} or job.get("dub", {}).get("status") in {"working", "queued"}
                 or job.get("highlights", {}).get("status") in {"working", "queued"}
-                or job.get("clipPlan", {}).get("status") in {"working", "queued"}):
+                or job.get("clipPlan", {}).get("status") in {"working", "queued"}
+                or job.get("screenExtraction", {}).get("status") in {"working", "queued"}):
             yield job
 
 
@@ -116,6 +117,12 @@ class SpaceHandler(server.Handler):
 
     def highlight_key(self):
         return "" if self.highlight_login_required() else os.environ.get("DASHSCOPE_API_KEY", "")
+
+    def highlight_openai_key(self):
+        return ""
+
+    def highlight_gemini_key(self):
+        return ""
 
     def supplied_highlight_key(self, given_key):
         return self.highlight_key()

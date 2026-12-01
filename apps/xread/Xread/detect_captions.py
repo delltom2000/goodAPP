@@ -1,6 +1,7 @@
 """Check timed cues against Chinese text already present in decoded video frames."""
 
 from difflib import SequenceMatcher
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -136,6 +137,97 @@ def _same_band(a, b):
 
 def _similar(a, b):
     return SequenceMatcher(None, _han(a[0]), _han(b[0]), autojunk=False).ratio()
+
+
+def _caption_text(text):
+    return re.sub(r"[^\w]+", "", text).casefold()
+
+
+def _same_caption(a, b):
+    left, right = _caption_text(a), _caption_text(b)
+    return left == right or (
+        min(len(left), len(right)) >= 8
+        and re.findall(r"\d+", left) == re.findall(r"\d+", right)
+        and SequenceMatcher(None, left, right, autojunk=False).ratio() >= 0.90
+    )
+
+
+def _sample_frames(source, bottom):
+    filters = f"fps=2,scale='min(960,iw)':-2,crop=iw:ih*{bottom:.4f}:0:ih-oh"
+    command = [str(ROOT / "tools/ffmpeg.exe"), "-nostdin", "-v", "error", "-i", str(source),
+               "-map", "0:v:0", "-an", "-vf", filters, "-c:v", "ppm", "-f", "image2pipe", "pipe:1"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+        try:
+            while process.stdout.readline() == b"P6\n":
+                width, height = map(int, process.stdout.readline().split())
+                if process.stdout.readline() != b"255\n":
+                    break
+                pixels = process.stdout.read(width * height * 3)
+                if len(pixels) != width * height * 3:
+                    break
+                yield np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, 3)[:, :, ::-1]
+        finally:
+            if process.poll() is None:
+                process.terminate()
+
+
+def extract(source, duration, progress=lambda _: None):
+    """Read changing Chinese subtitles in a recurring lower-frame band."""
+    if duration < 2:
+        return []
+    frames = []
+    for t in np.linspace(0.3, duration - 0.3, min(13, max(4, round(duration / 2)))):
+        frame = _frame(source, t)
+        frames.append(_dialogue_lines(_recognize(frame)) if frame is not None else [])
+    static = {word for word, count in Counter(
+        word for frame in frames for word in {_caption_text(line[0]) for line in frame}
+    ).items() if count >= max(3, len(frames) * .60)}
+    frames = [[line for line in frame if _caption_text(line[0]) not in static] for frame in frames]
+    bands = []
+    for y in sorted({line[2] for frame in frames for line in frame}):
+        visits = [[line for line in frame if abs(line[2] - y) < .05] for frame in frames]
+        distinct = {_caption_text(line[0]) for frame in visits for line in frame}
+        coverage = sum(bool(frame) for frame in visits)
+        if coverage >= 3 and len(distinct) >= 3:
+            bands.append((coverage, len(distinct), y))
+    if not bands:
+        return []
+    _, _, center = max(bands)
+    bottom = min(.57, max(.18, .57 * (1 - center + .17)))
+    crop_start = 1 - bottom / .57
+
+    def read_caption(frame):
+        lines = [(text, x, crop_start + y * (1 - crop_start))
+                 for text, x, y, height in _recognize(frame)
+                 if len(_han(text)) >= 2 and 0.23 < x < 0.77
+                 and .015 < height * (1 - crop_start) < .20
+                 and _caption_text(text) not in static]
+        selected = sorted((line for line in lines if abs(line[2] - center) <= .085), key=lambda line:(line[2], line[1]))
+        return " ".join(dict.fromkeys(line[0] for line in selected))
+
+    rows = []
+    current = Counter()
+    start = end = 0.0
+    for index, frame in enumerate(_sample_frames(source, bottom)):
+        t = index / 2
+        if t >= duration:
+            break
+        if index % 8 == 0:
+            progress(t)
+        text = read_caption(frame)
+        best = current.most_common(1)[0][0] if current else ""
+        if best and (not text or not _same_caption(best, text)):
+            rows.append({"start": start, "end": end, "en": "", "zh": best})
+            current.clear()
+        if text:
+            if not current:
+                start = t
+            current[text] += 1
+            end = min(duration, t + 0.5)
+    if current:
+        rows.append({"start": start, "end": end, "en": "", "zh": current.most_common(1)[0][0]})
+    return rows if len(rows) >= 3 and len({_caption_text(row["zh"]) for row in rows}) >= 3 else []
 
 
 def _single_cue(source, cue, read_at):

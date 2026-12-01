@@ -12,6 +12,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 import zipfile
 from upgrade_archive import restore
+from model_assets import assemble, download_models
 
 
 manifest = json.loads(Path(__file__).with_name("release.json").read_text(encoding="utf8"))
@@ -70,7 +71,11 @@ def install(directory, destination):
         with tempfile.TemporaryDirectory() as tmp:
             base=resolve_asset(directory, meta["base_file"], Path(tmp))
             patch=resolve_asset(directory, meta["patch_file"], Path(tmp))
-            restore(base,patch,complete,meta)
+            core = Path(tmp) / manifest["core"]
+            restore(base,patch,core,meta)
+            models = Path(tmp) / "models"
+            download_models(models)
+            assemble(core,complete,models)
     extract(complete, destination)
 
 

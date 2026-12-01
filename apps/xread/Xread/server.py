@@ -43,7 +43,7 @@ clip_slots = BoundedSemaphore(8)
 state_lock = RLock()
 file_locks = {}
 pending = []
-VERSION = "2.3"
+VERSION = "2.4.1"
 RENDER_VERSION = "2.1"
 DEFAULT_VOICE = "female"
 VOICES = {"auto", "low", "high", *FIXED_VOICES["standard"]}
@@ -92,6 +92,10 @@ def public(job):
     # The included sample was visually checked. Other videos may have burned-in text.
     item["detectedCaptions"] = known_picture(job) or job.get("visualCaptions") is True
     item["captionMode"] = job.get("captionMode", "auto")
+    item["sourceLanguage"] = job.get("sourceLanguage", "en")
+    item["captionSource"] = job.get("captionSource")
+    item["captionRevision"] = job.get("revision", ".")
+    item["screenExtraction"] = job.get("screenExtraction", {})
     item["captionsChecked"] = known_picture(job) or "visualCaptions" in job or item["captionMode"] in {"keep","burn"}
     item["burnedCaptions"] = item["detectedCaptions"] or item["captionMode"] == "keep"
     item["created"] = job.get("created", 0)
@@ -128,6 +132,12 @@ def enqueue(folder, action, *args):
 def voice_name(value):
     if not isinstance(value, str) or value not in VOICES:
         raise ValueError("请选择可用的女声、男声或自动匹配。")
+    return value
+
+
+def source_language(value):
+    if value not in ("en", "vi"):
+        raise ValueError("请选择英语或越南语作为原声语言。")
     return value
 
 
@@ -180,6 +190,66 @@ def inspect_history(folder):
         inspect_picture(folder, job, folder / job["preview"], read(captions_dir(folder) / "cues.json"))
     except Exception as exc:
         update(folder, captionCheckError=str(exc)[:250])
+
+
+def extract_screen_text(source, length, report, on_fraction=lambda _: None):
+    from detect_captions import extract
+    report("正在定位画面中文字幕")
+
+    def progress(seconds):
+        on_fraction(seconds / length)
+        report(f"正在提取画面字幕，已扫描 {int(seconds)} / {round(length)} 秒")
+
+    return extract(source, length, progress)
+
+
+def replace_captions(folder, rows, **fields):
+    revision = folder / ("edit-" + uuid.uuid4().hex)
+    media.write_subtitles(rows, revision)
+    save(revision / "cues.json", rows)
+    with state_lock:
+        old = read(folder / "job.json").get("dub", {})
+        if old:
+            fields["dub"] = dict(status="stale", progress=0, voice=old["voice"],
+                                 quality=old.get("quality", "standard"), style=old.get("style", "natural"),
+                                 audioMode=old.get("audioMode", "dubbed"), captionMode=old.get("captionMode", "auto"),
+                                 message="字幕已修改，请重新制作成片")
+        return update(folder, revision=revision.name, count=len(rows), **fields)
+
+
+def recover_captions(folder, job, language=None):
+    kind = "speech" if language else "screen"
+
+    def state(status, message):
+        return {"status":status, "kind":kind, "message":message}
+
+    def report(message):
+        update(folder, screenExtraction=state("working", message))
+
+    try:
+        source = folder / job["preview"]
+        changes = {"captionSource":kind}
+        if language:
+            import engine
+            rows = engine.transcribe(source, report, source_language=language)
+            engine.translate(rows, report, source_language=language)
+            changes["sourceLanguage"] = language
+            message = f"语音重识别完成，共 {len(rows)} 条字幕"
+        else:
+            rows = extract_screen_text(source, job["duration"], report)
+            if not rows:
+                raise ValueError("画面里没有提取到稳定变化的中文字幕。已有文稿已保留。")
+            changes["visualCaptions"] = True
+            message = f"已提取 {len(rows)} 条画面字幕"
+        with artifact_lock(folder):
+            if read(folder / "job.json").get("revision", ".") != job.get("revision", "."):
+                raise ValueError("处理期间字幕已被编辑。请重新识别。")
+            replace_captions(folder, rows, screenExtraction=state("ready", message), **changes)
+    except ValueError as exc:
+        update(folder, screenExtraction=state("error", str(exc)[:220]))
+    except Exception:
+        message = "语音重识别失败。" if language else "画面字幕提取失败。"
+        update(folder, screenExtraction=state("error", message+"已有文稿已保留。"))
 
 
 def new_dub(job, voice, quality="standard", mode=None, sound=None, style="natural"):
@@ -294,6 +364,7 @@ def process(folder, *, run=None):
     try:
         job = persist(status="working",progress=1,message="正在读取视频")
         advance(1)
+        language = job.get("sourceLanguage", "en")
         cache = folder / "source.json"
         if retired_link_job(folder,job):
             raise ValueError("这个旧链接任务的来源已停用。已有视频可以通过本地文件导入。")
@@ -303,36 +374,48 @@ def process(folder, *, run=None):
             rows = meta["rows"]
         else:
             if job["source"] == "x":
-                source, rows, title = media.download_x(job["url"],folder,report,lambda n: advance(2+22*n))
+                source, rows, title = media.download_x(job["url"], folder, report, lambda n: advance(2+22*n),
+                                                     source_language=language)
                 persist(title=title or job["title"])
             else:
                 source = folder / job["input"]
                 if not source.is_file():
                     raise ValueError("上次文件上传未完成，请重新选择本地视频。")
-                rows = media.inspect_local(source)
+                rows = media.inspect_local(source, source_language=language)
             save(cache, {"file": source.name, "rows": rows})
         advance(25)
         report("正在准备浏览器预览")
         preview = media.prepare_preview(source, folder / "preview.mp4")
         length = duration(preview)
         persist(preview=preview.name,duration=length)
-        speech_cache = folder / "english.json"
+        caption_source = "track" if rows else "speech"
+        if not rows and job.get("captionMode", "auto") != "burn":
+            try:
+                rows = extract_screen_text(preview, length, report, lambda n: advance(26+44*n))
+            except Superseded:
+                raise
+            except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+                rows = []
+            if rows:
+                caption_source = "screen"
+                persist(visualCaptions=True)
+        speech_cache = folder / ("vietnamese.json" if language == "vi" else "english.json")
         if not rows:
             if speech_cache.exists():
                 rows = read(speech_cache)
             else:
                 import engine
-                report("正在本机识别英文语音")
-                rows = engine.transcribe(source, report, lambda sec: advance(28 + 43*min(sec/length, 1)))
+                rows = engine.transcribe(source, report, lambda sec: advance(28 + 43*min(sec/length, 1)),
+                                         source_language=language)
                 save(speech_cache, rows)
         if not rows:
-            raise ValueError("没有识别到英文对白，请检查原视频的人声。")
+            raise ValueError("没有识别到可翻译的对白，请检查原视频的人声。")
         missing = [row for row in rows if not row.get("zh") and row.get("en")]
         if missing:
             import engine
             advance(72)
             report("正在翻译为简体中文")
-            engine.translate(missing, report, lambda n: advance(72 + 24*n))
+            engine.translate(missing, report, lambda n: advance(72 + 24*n), source_language=language)
         for row in rows:
             row.setdefault("en", "")
             row.setdefault("zh", "")
@@ -346,7 +429,7 @@ def process(folder, *, run=None):
             save(folder / "cues.json", rows)
             request = new_dub(job, job["autoVoice"], job.get("autoQuality", "standard"),
                               style=job.get("autoStyle", "natural")) if job.get("autoVoice") else None
-            persist(count=len(rows),status="ready",progress=100,message="字幕已就绪",
+            persist(count=len(rows),captionSource=caption_source,status="ready",progress=100,message="字幕已就绪",
                    **({"dub":request} if request else {}))
         if request:
             run_dub(folder, request)
@@ -371,6 +454,8 @@ def initialize(library=None):
         plan = clip_plan_status(job)
         if plan.get("status") in {"queued","working"}:
             update(path.parent,clipPlan={**plan,"status":"error","message":"方案生成中断，可重新发送给 Agent。"})
+        if job.get("screenExtraction", {}).get("status") in {"queued","working"}:
+            update(path.parent,screenExtraction={"status":"error","message":"字幕处理已中断，请重新操作。"})
         if job["status"] in {"queued", "working"}:
             if job["source"] == "cache":
                 connection = cloud_cache.configuration()
@@ -484,8 +569,11 @@ def run_clip_plan(folder, job, plan, key, previous):
                     "parameters_changed":bool(previous) and (plan["count"]!=plan["previousCount"] or plan["mode"]!=plan["previousMode"]),
                     "explicit_count":plan.get("explicitCount"),"default_mode":plan["mode"],
                     "previous":[{k:c[k] for k in ("title","ranges")} for c in previous]}
+        gateway=bailian.Gateway(key,plan["model"],lambda previous, selected, reason:
+                                report(f"Agent 已从 {previous} 切换到 {selected}。{reason}",actualModel=selected))
+        report("Agent 正在分析字幕",actualModel=gateway.model)
         suggestion=clips.propose(rows,job["duration"],plan["count"],key,plan["model"],progress,
-                                 plan["mode"],checkpoint=checkpoint,persist=persist,source_title=job.get("title",""),
+                                 plan["mode"],gateway=gateway,checkpoint=checkpoint,persist=persist,source_title=job.get("title",""),
                                  discussion=discussion)
         reply=checkpoint.get("reply")
         if checkpoint.get("answer_only"):
@@ -553,11 +641,11 @@ def run_highlights(folder, job, request, key):
         update(folder, highlights=request)
 
     def switch_model(previous, selected, reason):
-        report(request["progress"], "正在切换百炼模型",
+        report(request["progress"], "正在切换模型",
                actualModel=selected, modelNotice=f"{previous} 不可用，已切换至 {selected}。{reason}")
 
     try:
-        report(request["progress"], "正在准备字幕", status="working")
+        report(request["progress"], "正在准备字幕", status="working", resultKind="")
         variant = request.get("videoSource", "source")
         source = folder / request.get("videoPath", job["preview"])
         if not source.is_file():
@@ -683,7 +771,9 @@ def run_highlights(folder, job, request, key):
         else:
             report(100, message, status="ready")
     except bailian.GatewayError as exc:
-        report(request["progress"], str(exc), status="error")
+        report(request["progress"], str(exc), status="error", resultKind="refusal" if exc.refusal else "provider")
+    except clips.NoEditorialTheme as exc:
+        report(request["progress"], str(exc), status="error", resultKind="editorial")
     except ValueError as exc:
         report(request["progress"], str(exc)[:240], status="error")
     except Exception:
@@ -752,7 +842,23 @@ class Handler(BaseHTTPRequestHandler):
     def supplied_highlight_key(self, given_key):
         return given_key or self.highlight_key()
 
-    def clip_access_key(self, data):
+    def highlight_openai_key(self):
+        return bailian.configured_openai_key()
+
+    def highlight_gemini_key(self):
+        return bailian.configured_gemini_key()
+
+    def clip_access_key(self, data, model):
+        if model in bailian.OPENAI_MODELS:
+            key = self.highlight_openai_key()
+            if not key:
+                raise ValueError("当前本地服务未配置 OpenAI API Key。")
+            return key
+        if model in bailian.GEMINI_MODELS:
+            key = self.highlight_gemini_key()
+            if not key:
+                raise ValueError("当前本地服务未配置 Gemini API Key。")
+            return key
         given_key = data.get("key", "")
         if not isinstance(given_key, str):
             raise ValueError("请输入百炼 API Key。")
@@ -763,13 +869,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def clip_settings(self, data):
         count,model,mode=data.get("count",3),data.get("model",bailian.AUTO),data.get("mode","chronological")
-        if type(count) is not int or not 1<=count<=15 or model not in bailian.MODEL_CHOICES or mode not in ("chronological","montage"):
-            raise ValueError("请选择剪辑方式、百炼模型以及 1–15 个片段。")
-        return count,model,mode,self.clip_access_key(data)
+        if type(count) is not int or not 1<=count<=15 or model not in bailian.ALL_MODEL_CHOICES or mode not in ("chronological","montage"):
+            raise ValueError("请选择剪辑方式、AI 模型以及 1–15 个片段。")
+        return count,model,mode,self.clip_access_key(data,model)
 
     def start_clip_plan(self, folder):
         data=self.body()
-        key=self.clip_access_key(data)
+        model=data.get("model",bailian.AUTO)
+        if model not in bailian.ALL_MODEL_CHOICES:
+            model=bailian.AUTO
+        key=self.clip_access_key(data,model)
         message=data.get("message","")
         if not isinstance(message,str) or len(message)>1500:
             raise ValueError("每条剪辑要求最多 1500 字。")
@@ -791,9 +900,6 @@ class Handler(BaseHTTPRequestHandler):
             mode=data.get("mode")
             if mode not in ("chronological","montage"):
                 mode=previous.get("mode","montage")
-            model=data.get("model")
-            if model not in bailian.MODEL_CHOICES:
-                model=bailian.AUTO
             plan={"ticket":uuid.uuid4().hex,"revision":job.get("revision","."),
                   "status":"queued","message":"已排队，等待 Agent 读字幕","turns":turns[-11:],
                   "count":count,"mode":mode,"model":model,"clips":previous.get("clips",[]),"explicitCount":explicit,
@@ -841,10 +947,10 @@ class Handler(BaseHTTPRequestHandler):
                     and previous.get("videoPath",job["preview"]) == video_path
                     and previous.get("mode","chronological") == mode):
                 request = {**previous, "status":"queued", "message":"等待继续切片", "model":model}
-                if model != bailian.AUTO and previous.get("model") != model:
+                if previous.get("model") != model:
                     request.pop("actualModel", None)
                     request.pop("modelNotice", None)
-                if model == bailian.AUTO and previous.get("message","").startswith("网关输出被截断"):
+                if model == bailian.AUTO and previous.get("model") == model and previous.get("message","").startswith("网关输出被截断"):
                     last = previous.get("actualModel") or previous.get("model")
                     selected = next(candidate for candidate in bailian.MODELS if candidate != last)
                     request.update(actualModel=selected, modelNotice=f"{last} 上一轮输出被截断，续跑已自动切换至 {selected}。")
@@ -965,14 +1071,19 @@ class Handler(BaseHTTPRequestHandler):
             job = read(folder / "job.json")
             inputs = highlight_inputs(folder,job)
             state = {} if locked else highlight_status(job)
-            if state.get("actualModel") and state["actualModel"] not in bailian.MODELS:
+            if state.get("actualModel") and state["actualModel"] not in bailian.ALL_MODEL_CHOICES:
                 state = {**state, "actualModel":"", "modelNotice":""}
             if state.get("status") == "error":
                 path = inputs.get(state.get("videoSource", "source"))
                 state = {**state, "canResume":path is not None
                          and state.get("editorialVersion") == clips.EDITORIAL_VERSION
                          and path.relative_to(folder).as_posix() == state.get("videoPath", job.get("preview"))}
-            return self.reply({"models":bailian.MODEL_CHOICES, "hasKey":bool(self.highlight_key()),
+            models=list(bailian.MODEL_CHOICES)
+            if not locked and self.highlight_openai_key():
+                models.extend(bailian.OPENAI_MODELS)
+            if not locked and self.highlight_gemini_key():
+                models.extend(bailian.GEMINI_MODELS)
+            return self.reply({"models":models, "hasKey":bool(self.highlight_key()),
                                "requiresLogin":locked,"plan":{} if locked else clip_plan_status(job),
                                "cloudAvailable":cloud_cache.configuration() is not None,
                                "sources":[{"id":variant,"label":label,"ready":variant in inputs}
@@ -1040,7 +1151,7 @@ class Handler(BaseHTTPRequestHandler):
                     target = revision / ("burned.mp4" if hard else "video.mp4")
                     if not target.exists():
                         target = media.export_video(folder / job["preview"], read(revision / "cues.json"), revision,
-                                                    lambda _: None, burn=hard)
+                                                    lambda _: None, burn=hard, source_language=job.get("sourceLanguage", "en"))
                 return self.serve(target, f"Xread-{folder.name[:8]}-{'zh' if hard else 'subtitles'}.mp4")
         raise FileNotFoundError
 
@@ -1073,7 +1184,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers.get("X-Style", "natural"))
             mode = caption_mode(self.headers.get("X-Caption-Mode", "auto"))
             folder = new_job("file", title, input="upload" + ext, autoVoice=selected, autoQuality=quality,
-                             captionMode=mode, audioMode=sound, autoStyle=style)
+                             captionMode=mode, audioMode=sound, autoStyle=style,
+                             sourceLanguage=source_language(self.headers.get("X-Source-Language", "en")))
             update(folder, message="正在接收本地文件")
             self.receive_video(folder,"upload"+ext,length)
         elif path == "/api/jobs":
@@ -1086,12 +1198,25 @@ class Handler(BaseHTTPRequestHandler):
             sound, voice, quality, style = sound_options(data.get("audioMode", "dubbed"),
                 data.get("voice", DEFAULT_VOICE), data.get("quality", "standard"), data.get("style", "natural"))
             folder = new_job("x", f"X 视频 · {match[1]}", url=url, autoVoice=voice,
-                             autoQuality=quality, autoStyle=style, captionMode=caption_mode(data.get("captionMode", "auto")), audioMode=sound)
+                             autoQuality=quality, autoStyle=style, captionMode=caption_mode(data.get("captionMode", "auto")),
+                             audioMode=sound, sourceLanguage=source_language(data.get("sourceLanguage", "en")))
         else:
-            match = re.fullmatch(r"/api/jobs/([^/]+)/(retry|pause|stop|cues|dub|highlights|clip-plan)", path)
+            match = re.fullmatch(r"/api/jobs/([^/]+)/(retry|pause|stop|cues|screen-captions|speech-captions|dub|highlights|clip-plan)", path)
             if not match:
                 raise FileNotFoundError
             folder = open_job(match[1])
+            if match[2] in ("screen-captions", "speech-captions"):
+                language = source_language(self.body().get("sourceLanguage")) if match[2] == "speech-captions" else None
+                with state_lock:
+                    job = read(folder / "job.json")
+                    if job["status"] != "ready":
+                        raise ValueError("视频还在处理，请稍后重建字幕。")
+                    if job.get("screenExtraction", {}).get("status") not in {"queued","working"}:
+                        kind = "speech" if language else "screen"
+                        message = "等待语音重识别" if language else "等待扫描画面字幕"
+                        job = update(folder, screenExtraction={"status":"queued", "kind":kind, "message":message})
+                        caption_scan.submit(recover_captions, folder, job, language)
+                return self.reply(public(job),202)
             if match[2] == "highlights":
                 return self.start_highlights(folder)
             if match[2]=="clip-plan":
@@ -1147,19 +1272,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not isinstance(row, dict) or not isinstance(row.get("zh"), str) or not row["zh"].strip() or len(row["zh"]) > 10000:
                             raise ValueError("中文字幕格式有误。")
                         prior["zh"] = row["zh"].strip()
-                    revision = folder / ("edit-" + uuid.uuid4().hex)
-                    media.write_subtitles(original, revision)
-                    save(revision / "cues.json", original)
-                    with state_lock:
-                        old = read(folder / "job.json").get("dub", {})
-                        changes = {}
-                        if old:
-                            changes["dub"] = dict(status="stale", progress=0, voice=old["voice"],
-                                                  quality=old.get("quality", "standard"), style=old.get("style", "natural"),
-                                                  audioMode=old.get("audioMode", "dubbed"),
-                                                  captionMode=old.get("captionMode", "auto"),
-                                                  message="字幕已修改，请重新制作成片")
-                        job = update(folder, revision=revision.name, **changes)
+                    job = replace_captions(folder, original)
                     return self.reply(public(job))
         enqueue(folder, process)
         return self.reply(public(read(folder / "job.json")), 202)

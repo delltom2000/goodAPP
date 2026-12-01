@@ -1,4 +1,4 @@
-# Xread 2.3 中文视频译制台
+# Xread 2.4.1 中文视频译制台
 
 Xread 将 X 帖子或本地视频制作成带中文字幕的 MP4。可以保留原讲话和现场声，也可以将英文对白替换为普通话配音。[打开在线工作台](https://dellweb3-translateall.hf.space) · [下载 Windows x64 版](https://dellweb3-translateall.hf.space/download/windows)
 
@@ -28,6 +28,8 @@ Windows 版启动后，请保留启动窗口，通过浏览器访问本机工作
 
 例如，Lauren Tan 访谈本身已有双语字幕，可直接沿用原画，打开「双语对照」校对已有字幕。没有字幕的英文视频会先生成带时间轴的英文文稿，再翻译成简体中文。[示例 X 帖子](https://x.com/NoDiscoInHere/status/2115421187044225159)
 
+支持英语和越南语视频。字幕文稿内的「下载 TXT」可导出全部已保存字幕，开启「双语对照」时也会带上原文。
+
 ## AI 切片与 X 长帖
 
 字幕完成后，可在「切片与推文」选择原始视频、原声字幕版或中文配音版。百炼按字幕时间码提炼观点，FFmpeg 剪辑所选视频并重排字幕。切片根据内容取 2–5 分钟，优先保留能独立讲清主张、依据和结论的片段。拆不开的内容可以保留整片。[FFmpeg 项目](https://github.com/FFmpeg/FFmpeg)
@@ -53,4 +55,4 @@ Windows 版启动后，请保留启动窗口，通过浏览器访问本机工作
 
 上表中的源码位于 `Xread/`。Windows 发布包包含运行环境、FFmpeg 和所需模型，组件来源与许可见包内的 `licenses` 和 `tools` 目录。在线版单文件上限为 512 MB，单个会话同时最多有八个待处理任务。[goodAPP 源码目录](https://github.com/delltom2000/goodAPP/tree/main/apps/xread) · [Space 项目页](https://huggingface.co/spaces/dellweb3/Translateall)
 
-在本目录使用 Docker 构建时，先把上方 Windows ZIP 下载到 `releases/Xread-Web-2.3-Windows-x64.zip`。执行 `docker build -t xread .`，然后执行 `docker run --rm -p 127.0.0.1:7860:7860 -e XREAD_SPACE_LOCAL_TEST=1 -e XREAD_CONTAINER_LOCAL=1 xread`，在浏览器访问 `http://127.0.0.1:7860`。
+在本目录使用 Docker 构建时，先把上方 Windows ZIP 下载到 `releases/Xread-Web-2.4.1-Windows-x64.zip`。执行 `docker build -t xread .`，然后执行 `docker run --rm -p 127.0.0.1:7860:7860 -e XREAD_SPACE_LOCAL_TEST=1 -e XREAD_CONTAINER_LOCAL=1 xread`，在浏览器访问 `http://127.0.0.1:7860`。

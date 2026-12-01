@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#f6f6f5">
-  <title>Xread 2.3 · 中文视频译制台</title>
+  <title>Xread 2.4.1 · 中文视频译制台</title>
   <script>
     if(location.protocol==="file:") document.documentElement.classList.add("source-file");
   </script>
@@ -13,9 +13,9 @@
     .source-file body>:not(#local-start-help){display:none}
     .source-file #local-start-help{display:block;max-width:620px;margin:10vh auto;padding:24px;font:16px/1.7 system-ui,sans-serif;color:#27233e}
   </style>
-  <link rel="stylesheet" href="/static/style.css?v=agent-chat-2">
-  <script src="/static/app.js?v=x-only" defer></script>
-  <script src="/static/highlights.js?v=agent-chat-3" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=caption-source">
+  <script src="/static/app.js?v=transcript-txt" defer></script>
+  <script src="/static/highlights.js?v=gemini-gpt62" defer></script>
 </head>
 <body>
   <section id="local-start-help">
@@ -25,7 +25,7 @@
   <header class="mast"><div class="mast-inner">
     <div class="brand" aria-label="Xread"><span class="brand-mark" aria-hidden="true"><b></b><b></b><b></b><b></b></span>Xread</div>
     <span class="brand-context">中文视频译制台</span>
-    <span class="version-label">v2.3</span>
+    <span class="version-label">v2.4.1</span>
     <button class="library-button" id="open-library"><i class="icon i-library" aria-hidden="true"></i>任务与历史 <span id="job-count">0</span></button>
   </div></header>
 
@@ -72,6 +72,7 @@
           <div class="voice-presets" id="import-presets" role="group" aria-label="导入配音快速搭配">
             <span>快速选用</span><button type="button" data-voice="female_qinghe" data-style="speech">青禾 · 演讲</button><button type="button" data-voice="female_xiaoman" data-style="sweet">小满 · 甜美</button>
           </div></div>
+          <label class="voice-label">原声语言<select id="import-language"><option value="en">英语</option><option value="vi">越南语</option></select></label>
           <label class="voice-label">画面字幕<select id="import-captions"><option value="auto">自动判断</option><option value="keep">原画已有中文</option><option value="burn">添加中文字幕</option></select></label></div>
         <small class="voice-hint" id="import-voice-hint"></small><p class="inline-note" id="import-audio-error" role="status" hidden></p>
         <div class="output-row"><div class="output-options" role="group" aria-label="输出版本，可多选"><b>输出版本</b>
@@ -126,9 +127,14 @@
           </div>
         </section>
         <section class="transcript">
-          <div class="card-head"><div class="section-label"><i class="icon i-text" aria-hidden="true"></i><h2>字幕文稿</h2></div><div class="transcript-actions"><button class="text-button" id="transcript-bi" aria-pressed="false">双语对照</button><button class="text-button" id="edit">编辑</button></div></div>
+          <div class="card-head"><div class="section-label"><i class="icon i-text" aria-hidden="true"></i><h2>字幕文稿</h2></div><div class="transcript-actions"><button class="text-button" id="extract-screen">提取画面字幕</button><button class="text-button" id="transcript-bi" aria-pressed="false">双语对照</button><button class="text-button" id="edit">编辑</button></div></div>
+          <div class="transcript-recognition">
+            <label class="voice-label">原声语言<select id="transcript-language"><option value="en">英语</option><option value="vi">越南语</option></select></label>
+            <button type="button" class="quiet" id="recognize-speech">语音重识别</button>
+            <button type="button" class="quiet" id="download-transcript" disabled>下载 TXT</button>
+          </div>
           <div class="cue-scroll" id="cue-scroll" tabindex="0" aria-label="点击字幕跳转播放时间"><div id="cues"></div></div>
-          <div class="transcript-foot"><span id="cue-count">0 条字幕</span><span id="transcript-hint">点击字幕定位画面</span></div>
+          <div class="transcript-foot"><span id="cue-count">0 条字幕</span><span id="transcript-hint" role="status">点击字幕定位画面</span></div>
         </section>
       </div>
       <p id="work-note" class="inline-note" role="status" hidden></p>
@@ -149,7 +155,7 @@
         <p>AI 先读字幕时间轴，再按选中的视频版本剪辑。每段剪完即可预览，长帖随后生成。</p>
         <div class="highlight-options">
           <label>切片来源<select id="highlight-video-source"></select></label>
-          <label>百炼模型<select id="highlight-model"></select></label>
+          <label>AI 模型<select id="highlight-model"></select></label>
           <label>剪辑方式<select id="highlight-mode"><option value="montage">观点混剪 · 2–5 分钟</option><option value="chronological">顺序切片 · 2–5 分钟</option></select></label>
           <label>目标片数<input type="number" id="highlight-count" min="1" max="15" step="1" value="3" required></label>
           <label id="highlight-key-label" hidden>百炼 API Key<input id="highlight-key" type="password" autocomplete="off"></label>

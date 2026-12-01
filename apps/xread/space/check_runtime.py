@@ -31,6 +31,10 @@ def main():
     engine.translate([row], print)
     if not any("\u3400" <= character <= "\u9fff" for character in row["zh"]):
         raise RuntimeError("The translation model produced no Chinese text")
+    vietnamese = {"en":"Hôm nay chúng ta sẽ học cách tiết kiệm thời gian khi làm việc."}
+    engine.translate([vietnamese], print, source_language="vi")
+    if not isinstance(vietnamese.get("zh"), str) or "时间" not in vietnamese["zh"]:
+        raise RuntimeError("Vietnamese translation smoke test failed")
     for quality in ("fast", "standard"):
         rate, samples = Synthesizer("female", quality=quality).render("你好。", row)
         if rate != 24000 or len(samples) < 2400 or not np.isfinite(samples).all() or np.max(np.abs(samples)) < 0.01:
